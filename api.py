@@ -1,5 +1,6 @@
 """
 后端API - 提供对话服务和记录保存
+使用MySQL存储会话和消息，支持会话管理（列表/删除）
 """
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
@@ -7,12 +8,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
 import json
-import csv
 from datetime import datetime
-from pathlib import Path
 
 # 导入Agent
 from agent.react_act import ReactAgent
+
+# 导入数据库模块
+from utils.database import (
+    init_db,
+    get_sessions,
+    create_session,
+    delete_session,
+    save_message,
+    get_messages,
+    update_session_title,
+)
 
 app = FastAPI(title="智能助手API", version="1.0.0")
 
@@ -25,13 +35,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 数据存储路径
-DATA_DIR = Path("data")
-CONVERSATION_FILE = DATA_DIR / "conversation_records.csv"
 
-# 确保数据目录存在
-DATA_DIR.mkdir(exist_ok=True)
-
+# ---------------------------------------------------------------------------
+# 请求/响应模型
+# ---------------------------------------------------------------------------
 
 class ChatRequest(BaseModel):
     message: str
@@ -39,28 +46,58 @@ class ChatRequest(BaseModel):
     conversation_id: Optional[str] = None
 
 
-class SaveRequest(BaseModel):
+class SaveMessageRequest(BaseModel):
     user_id: str
     conversation_id: str
-    user_message: str
-    assistant_message: str
-    timestamp: str
+    role: str  # "user" | "assistant"
+    content: str
 
 
-# 初始化Agent
+class DeleteSessionRequest(BaseModel):
+    conversation_id: str
+
+
+# 初始化Agent（全局单例）
 agent = ReactAgent()
 
+
+# ---------------------------------------------------------------------------
+# 启动事件
+# ---------------------------------------------------------------------------
+
+@app.on_event("startup")
+async def startup():
+    """应用启动时初始化数据库表"""
+    try:
+        init_db()
+        print("[DB] 数据库表初始化完成")
+    except Exception as e:
+        print(f"[DB] 数据库初始化失败: {e}")
+        print("[DB] 请确保MySQL已启动且数据库 ai_agent 已创建")
+
+
+# ---------------------------------------------------------------------------
+# SSE 工具函数
+# ---------------------------------------------------------------------------
 
 def sse_format(data: dict) -> str:
     """格式化SSE数据"""
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+# ---------------------------------------------------------------------------
+# 健康检查
+# ---------------------------------------------------------------------------
+
 @app.get("/")
 async def root():
     """健康检查"""
     return {"status": "ok", "message": "智能助手API运行中"}
 
+
+# ---------------------------------------------------------------------------
+# 流式对话
+# ---------------------------------------------------------------------------
 
 @app.post("/chat/stream")
 async def chat_stream(request: ChatRequest):
@@ -70,99 +107,137 @@ async def chat_stream(request: ChatRequest):
     """
     def event_generator():
         try:
-            # 流式收集并输出所有消息
             for chunk_data in agent.execute_stream(request.message):
                 if chunk_data:
-                    # 透传 agent 返回的结构化数据 (type + content)
                     yield sse_format(chunk_data)
 
-            # 发送结束标记
             yield sse_format({"content": "", "done": True})
 
         except Exception as e:
             yield sse_format({"content": f"错误: {str(e)}", "error": True})
-    
+
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
-            "X-Accel-Buffering": "no"
-        }
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
+# ---------------------------------------------------------------------------
+# 会话管理
+# ---------------------------------------------------------------------------
+
+@app.get("/chat/sessions")
+async def list_sessions(user_id: str = "default_user"):
+    """获取用户的会话列表"""
+    try:
+        sessions = get_sessions(user_id)
+        return {"sessions": sessions}
+    except Exception as e:
+        return {"sessions": [], "error": str(e)}
+
+
+@app.delete("/chat/sessions/{conversation_id}")
+async def remove_session(conversation_id: str):
+    """删除指定会话及其所有消息"""
+    try:
+        delete_session(conversation_id)
+        return {"status": "success", "message": "会话已删除"}
+    except Exception as e:
+        return {"status": "error", "message": f"删除失败: {str(e)}"}
+
+
+# ---------------------------------------------------------------------------
+# 消息保存
+# ---------------------------------------------------------------------------
+
 @app.post("/chat/save")
-async def save_chat(request: SaveRequest):
+async def save_chat_message(request: SaveMessageRequest):
     """
-    保存对话记录
-    存储到CSV文件
+    保存单条消息到MySQL
+    - 如果会话不存在则自动创建
+    - 如果是首条用户消息，自动生成会话标题（取前30字）
+    - 每次保存自动更新会话的更新时间
     """
     try:
-        # 检查文件是否存在，不存在则创建
-        file_exists = CONVERSATION_FILE.exists()
-        
-        # 写入CSV
-        with open(CONVERSATION_FILE, mode='a', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            
-            # 如果是新文件，写入表头
-            if not file_exists:
-                writer.writerow([
-                    "user_id",
-                    "conversation_id", 
-                    "user_message",
-                    "assistant_message",
-                    "timestamp"
-                ])
-            
-            # 写入记录
-            writer.writerow([
-                request.user_id,
-                request.conversation_id,
-                request.user_message,
-                request.assistant_message,
-                request.timestamp
-            ])
-        
-        return {"status": "success", "message": "记录保存成功"}
-    
+        conversation_id = request.conversation_id
+
+        # 检查会话是否存在，不存在则自动创建
+        sessions = get_sessions(request.user_id)
+        exists = any(s["conversation_id"] == conversation_id for s in sessions)
+        if not exists:
+            create_session(
+                user_id=request.user_id,
+                conversation_id=conversation_id,
+            )
+
+        # 保存消息
+        saved = save_message(conversation_id, request.role, request.content)
+
+        # 如果是首条用户消息，自动生成会话标题
+        if request.role == "user":
+            existing = get_messages(conversation_id)
+            user_msg_count = len([m for m in existing if m["role"] == "user"])
+            if user_msg_count == 1:
+                title = request.content[:30] + ("..." if len(request.content) > 30 else "")
+                update_session_title(conversation_id, title)
+
+        return {"status": "success", "message": "消息保存成功", "data": saved}
+
     except Exception as e:
         return {"status": "error", "message": f"保存失败: {str(e)}"}
 
 
+@app.post("/chat/session/create")
+async def create_new_session(request: SaveMessageRequest):
+    """
+    创建新会话并保存首条消息
+    （由前端在首次发送消息时调用，确保会话记录存在）
+    """
+    try:
+        create_session(
+            user_id=request.user_id,
+            conversation_id=request.conversation_id,
+        )
+        saved = save_message(request.conversation_id, request.role, request.content)
+
+        # 首条用户消息 → 自动生成标题
+        if request.role == "user":
+            title = request.content[:30] + ("..." if len(request.content) > 30 else "")
+            update_session_title(request.conversation_id, title)
+
+        return {"status": "success", "message": "会话创建成功", "data": saved}
+
+    except Exception as e:
+        return {"status": "error", "message": f"创建失败: {str(e)}"}
+
+
+# ---------------------------------------------------------------------------
+# 历史记录
+# ---------------------------------------------------------------------------
+
 @app.get("/chat/history")
-async def get_history(
-    user_id: str,
-    conversation_id: Optional[str] = None
+async def get_chat_history(
+    user_id: str = "default_user",
+    conversation_id: Optional[str] = None,
 ):
     """
     获取对话历史
+    - 指定 conversation_id：获取该会话的消息列表
+    - 不指定：返回空列表（会话列表请使用 /chat/sessions）
     """
     try:
-        if not CONVERSATION_FILE.exists():
-            return {"history": []}
-        
-        history = []
-        
-        with open(CONVERSATION_FILE, mode='r', encoding='utf-8') as f:
-            reader = csv.DictReader(f)
-            
-            for row in reader:
-                # 过滤当前用户和会话的记录
-                if row.get("user_id") == user_id:
-                    if conversation_id is None or row.get("conversation_id") == conversation_id:
-                        history.append({
-                            "user_message": row.get("user_message"),
-                            "assistant_message": row.get("assistant_message"),
-                            "timestamp": row.get("timestamp")
-                        })
-        
-        return {"history": history}
-    
+        if conversation_id:
+            messages = get_messages(conversation_id)
+            return {"history": messages, "conversation_id": conversation_id}
+        return {"history": [], "conversation_id": None}
+
     except Exception as e:
-        return {"history": [], "error": str(e)}
+        return {"history": [], "error": str(e), "conversation_id": conversation_id}
 
 
 if __name__ == "__main__":
