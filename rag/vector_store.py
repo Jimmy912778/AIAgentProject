@@ -1,99 +1,130 @@
 import os
+from typing import List
+
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from utils.config_handler import chroma_conf
+
 from model.factory import embed_model
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from rag.text_splitter import SemanticTextSplitter
+from utils.config_handler import chroma_conf
 from utils.file_handler import get_file_md5_hex, listdir_with_allowed_type, pdf_loader, txt_loader
-from utils.path_tool import get_file_path
 from utils.logger_handler import logger
+from utils.path_tool import get_file_path
+
 
 class VectorStore:
     def __init__(self):
         self.vector_store = Chroma(
             collection_name=chroma_conf["collection_name"],
-            embedding_function = embed_model,
-            persist_directory=chroma_conf["persist_directory"]
+            embedding_function=embed_model,
+            persist_directory=chroma_conf["persist_directory"],
         )
 
-        # 创建文本分割器实例
-        self.spliter = RecursiveCharacterTextSplitter(
-            chunk_size=chroma_conf["chunk_size"],
-            chunk_overlap=chroma_conf["chunk_overlap"],
-            separators=chroma_conf["separators"],
-            length_function=len,
-        )   
+        # 语义文本分割器（替代原来的 RecursiveCharacterTextSplitter）
+        self.text_splitter = SemanticTextSplitter(
+            min_chunk_size=chroma_conf.get("min_chunk_size", 100),
+            max_chunk_size=chroma_conf.get("max_chunk_size", 500),
+            similarity_threshold=chroma_conf.get("similarity_threshold", None),
+            similarity_factor=chroma_conf.get("similarity_factor", 1.2),
+        )
+
     def get_retriever(self):
         return self.vector_store.as_retriever(search_kwargs={"k": chroma_conf["k"]})
-    
-    def load_documents(self):
+
+    def load_documents(self) -> List[Document]:
         """
-        读取data文件夹下的所有文件，将每一个文件分割成小片段，并保存到向量库中
-        同时将这每一个文件转为md5以去重
-        :return:None
+        读取 data 文件夹下的所有文件，使用语义分割器切割，
+        保存到向量库并返回所有分割后的 Document 列表（供 BM25 建索引用）。
         """
         def check_md5(md5_value):
-            '''检查传入的md5是否被处理过了'''
             if not os.path.exists(get_file_path(chroma_conf["md5_hex_store"])):
                 return False
             with open(get_file_path(chroma_conf["md5_hex_store"]), "r") as f:
                 for line in f:
-                    md5 = line.strip()
-                    if md5 == md5_value:
+                    if line.strip() == md5_value:
                         return True
             return False
 
         def save_md5(md5_value):
-            '''保存md5到文件内'''
-            if not os.path.exists(get_file_path(chroma_conf["md5_hex_store"])):
-                os.makedirs(os.path.dirname(get_file_path(chroma_conf["md5_hex_store"])), exist_ok=True)
-            with open(get_file_path(chroma_conf["md5_hex_store"]), "a") as f:
+            md5_path = get_file_path(chroma_conf["md5_hex_store"])
+            os.makedirs(os.path.dirname(md5_path), exist_ok=True)
+            with open(md5_path, "a") as f:
                 f.write(md5_value + "\n")
 
         def get_file_documents(file_path):
-            '''获取文件的所有文档'''
             if file_path.endswith(".pdf"):
                 return pdf_loader(file_path)
             elif file_path.endswith(".txt"):
                 return txt_loader(file_path)
-            
             return []
 
-        
+        allowed_file_paths = listdir_with_allowed_type(
+            get_file_path(chroma_conf["data_path"]), chroma_conf["allow_konwledge_file_type"]
+        )
 
-        allowed_file_path = listdir_with_allowed_type(get_file_path(chroma_conf["data_path"]), chroma_conf["allow_konwledge_file_type"])
-        for path in allowed_file_path:
+        all_chunks: List[Document] = []
+
+        for path in allowed_file_paths:
             md5_value = get_file_md5_hex(path)
             if check_md5(md5_value):
-                logger.info(f"文件{path}已处理过")
-                continue    # 如果md5被处理过了，则跳过
-            
-            
-            try:   
-                documents :list[Document]= get_file_documents(path)
-                if not documents:   # 如果没有文档，则跳过
-                    logger.info(f"文件{path}没有文档")
+                logger.info(f"文件[{path}]已处理过，跳过")
+                continue
+
+            try:
+                documents: List[Document] = get_file_documents(path)
+                if not documents:
+                    logger.info(f"文件[{path}]无有效文档")
                     continue
 
-                spilted_documents = self.spliter.split_documents(documents)
-                if not spilted_documents:   # 如果没有分片，则跳过
-                    logger.info(f"文件{path}没有分片")
+                # ---- 使用语义分割器代替原来的 RecursiveCharacterTextSplitter ----
+                spilted_documents = self.text_splitter.split_documents(documents)
+                if not spilted_documents:
+                    logger.info(f"文件[{path}]分割结果为空")
                     continue
 
-                self.vector_store.add_documents(spilted_documents)  # 保存向量
+                # 写入向量库
+                self.vector_store.add_documents(spilted_documents)
 
-                save_md5(md5_value)   # 保存md5
+                # 记录 MD5
+                save_md5(md5_value)
+                all_chunks.extend(spilted_documents)
 
-                logger.info(f"文件{path}处理成功")
+                logger.info(
+                    f"文件[{path}]处理成功，分割为 {len(spilted_documents)} 个语义块"
+                )
+
             except Exception as e:
-                # exc_info为True时，会记录详细的报错堆栈，如果为False则只记录错误信息
-                logger.error(f"文件{path}处理失败:{str(e)}",exc_info=True)
+                logger.error(f"文件[{path}]处理失败: {e}", exc_info=True)
+
+        return all_chunks
+
+    def get_all_chunks(self) -> List[Document]:
+        """
+        从持久化的 ChromaDB 集合中读取所有文档。
+        用于 BM25 重建索引时与向量库保持数据一致。
+        """
+        try:
+            all_docs = self.vector_store.get(include=["documents", "metadatas"])
+            documents = all_docs.get("documents", []) or []
+            metadatas = all_docs.get("metadatas", []) or []
+            ids = all_docs.get("ids", []) or []
+
+            chunks = []
+            for i, content in enumerate(documents):
+                if content is not None and content.strip():
+                    meta = metadatas[i] if i < len(metadatas) else {}
+                    meta["chroma_id"] = ids[i] if i < len(ids) else None
+                    chunks.append(Document(page_content=content, metadata=meta))
+
+            logger.info(f"从 ChromaDB 读取了 {len(chunks)} 个文档块")
+            return chunks
+
+        except Exception as e:
+            logger.error(f"从 ChromaDB 读取文档块失败: {e}")
+            return []
 
 
 if __name__ == "__main__":
-    vector_store = VectorStore()
-    vector_store.load_documents()
-    retriver = vector_store.get_retriever()
-    res = retriver.invoke(input={"测试"})
-
-    print(res)
+    vs = VectorStore()
+    chunks = vs.load_documents()
+    print(f"总共处理 {len(chunks)} 个语义块")

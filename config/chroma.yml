@@ -1,10 +1,42 @@
+# ===============================================================
+# ChromaDB & RAG 核心配置
+# ===============================================================
+
+# ---- 向量数据库 ----
 collection_name: agent
 persist_directory: chroma_db
-k: 3
+
+# ---- 知识文档 ----
 data_path: data
 md5_hex_store: md5.text
 allow_konwledge_file_type: ["txt", "pdf"]
 
-chunk_size: 200
-chunk_overlap: 20
-separators: ["\n\n", "\n", "。", "？", "！", ".", "?", "!", " ", ""]
+# ===============================================================
+# 语义文本分割器（替代原来的固定大小分割）
+# ===============================================================
+# 基于余弦相似度自动检测语义边界进行切分
+min_chunk_size: 100          # 最小 chunk 字符数（低于此值不会在语义边界分割）
+max_chunk_size: 500          # 最大 chunk 字符数（超过此值强制分割）
+similarity_threshold: ~      # 语义切分阈值，null 时自动计算: mean - factor * std
+similarity_factor: 1.2       # 自动阈值计算因子（越大切分越少，越小切分越多）
+
+# ===============================================================
+# 混合检索（BM25 + Vector 双通道）
+# ===============================================================
+k: 3                        # VectorStore 默认检索数（被 vector_top_k 覆盖）
+vector_top_k: 6              # 向量检索召回数
+bm25_top_k: 6                # BM25 检索召回数
+fuse_top_k: 6                # RRF 融合后候选数
+
+# BM25 索引持久化路径
+bm25_index_path: data/chunks_index.json
+
+# ===============================================================
+# Cross-Encoder 重排序
+# ===============================================================
+rerank_top_k: 3              # 重排序后最终保留数
+# reranker_model: BAAI/bge-reranker-v2-m3   # 预训练 reranker 模型（null 时使用轻量召回）
+reranker_model: ~            # null = 使用嵌入向量余弦相似度轻量重排序
+
+# 首次启动时是否自动加载文档
+auto_load_documents: true

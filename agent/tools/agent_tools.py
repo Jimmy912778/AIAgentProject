@@ -1,12 +1,12 @@
 from langchain_core.tools import tool
-from rag.rag_service import RAGSummerizeService
+from rag.rag_service import RAGSummarizeService
 import random
 from utils.config_handler import agent_conf
 from utils.logger_handler import logger
 
 
 
-rag_service=RAGSummerizeService()
+rag_service=RAGSummarizeService()
 
 user_ids=["1001","1002","1003","1004","1005","1006","1007","1008","1009","1010"]
 
@@ -14,15 +14,15 @@ month_arr=["2025-01","2025-02","2025-03","2025-04","2025-05","2025-06","2025-07"
 
 external_data={}
 @tool(description="从向量存储中检索向量资料")
-def rag_summerize(query: str) -> str:
-    return rag_service.get_summerize(query)
+def rag_summarize(query: str) -> str:
+    return rag_service.get_summarize(query)
 
 @tool(description="获取指定地区的天气，以消息字符串的形式返回")
 def get_weather(location: str) -> str:
     return f"地区{location}的天气是晴天"
 
 @tool(description="获取用户所在地区的名称，以纯字符串的形式返回")
-def get_location() -> str:
+def get_user_location() -> str:
     return random.choice(["北京", "上海", "广州", "深圳"])
 
 @tool(description="获取用户ID，以纯字符串的形式返回")
@@ -30,7 +30,7 @@ def get_user_id() -> str:
     return random.choice(user_ids)
 
 @tool(description="获取当前月份，以纯字符串的形式返回")
-def get_month() -> str:
+def get_current_month() -> str:
     return random.choice(month_arr)
 
 def generate_external_data() -> str:

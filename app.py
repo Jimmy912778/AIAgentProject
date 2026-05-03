@@ -5,7 +5,9 @@ Streamlit前端 - 智能对话机器人
 import streamlit as st
 import requests
 import json
-import re
+import time
+import queue
+import threading
 from datetime import datetime
 
 # 配置页面
@@ -19,37 +21,6 @@ st.set_page_config(
 # API地址
 API_BASE_URL = "http://localhost:8000"
 
-
-def extract_final_from_stream(full_content: str) -> str:
-    """
-    从流式内容中提取最终结果
-    最后一个message的内容作为最终结果
-    """
-    if not full_content:
-        return full_content
-    
-    # 按message分割（假设每个message以#开头或根据内容判断）
-    # 思路：最后一个message的内容就是最终结果
-    # 由于流式输出是累加的，我们需要找到最后一段完整的内容
-    
-    # 简单策略：返回最后的内容，假设最后的就是最终回复
-    # 更准确的做法是让后端标记最后一个message
-    lines = full_content.strip().split('\n')
-    
-    # 尝试找到最后一个标题（如 # 报告标题）之后的内容
-    import re
-    title_pattern = r'^#\s+'
-    last_title_idx = -1
-    for i, line in enumerate(lines):
-        if re.match(title_pattern, line.strip()):
-            last_title_idx = i
-    
-    if last_title_idx >= 0 and last_title_idx < len(lines) - 1:
-        # 返回标题后的内容
-        return '\n'.join(lines[last_title_idx:])
-    
-    # 如果没有标题，返回最后的内容
-    return full_content
 
 # 会话状态初始化
 if "messages" not in st.session_state:
@@ -106,28 +77,45 @@ def clear_chat():
     st.session_state.conversation_id = datetime.now().strftime("%Y%m%d%H%M%S")
 
 
+def _render_chat(placeholder, thinking_full, response_full, t_pos, r_pos, cursor=True):
+    """打字机渲染：按光标位置截取显示内容"""
+    parts = []
+    if thinking_full:
+        parts.append(f"💭 **思考过程**\n\n{thinking_full[:t_pos]}")
+    if thinking_full and response_full:
+        parts.append("---")
+    if response_full:
+        parts.append(response_full[:r_pos])
+
+    display = "\n\n".join(parts)
+    still = t_pos < len(thinking_full) or r_pos < len(response_full)
+    if cursor and still:
+        display += "▌"
+    placeholder.markdown(display)
+
+
 # 侧边栏
 with st.sidebar:
     st.title("🤖 智能助手")
-    
+
     st.divider()
-    
+
     # 新建对话
     if st.button("🗑️ 新建对话", use_container_width=True):
         clear_chat()
         st.rerun()
-    
+
     # 对话历史
     st.subheader("📝 当前会话")
     st.caption(f"会话ID: {st.session_state.conversation_id}")
-    
+
     # 显示历史消息数量
     user_msgs = sum(1 for m in st.session_state.messages if m.get("role") == "user")
     assistant_msgs = sum(1 for m in st.session_state.messages if m.get("role") == "assistant")
     st.caption(f"消息: {user_msgs} 条用户 / {assistant_msgs} 条助手")
-    
+
     st.divider()
-    
+
     # 帮助信息
     with st.expander("ℹ️ 使用帮助"):
         st.markdown("""
@@ -153,54 +141,112 @@ if prompt := st.chat_input("请输入您的问题..."):
         "role": "user",
         "content": prompt
     })
-    
+
     # 显示用户消息
     with st.chat_message("user"):
         st.markdown(prompt)
-    
+
     # 调用API获取流式响应
     with st.chat_message("assistant"):
         message_placeholder = st.empty()
-        full_content = ""
-        
-        # 获取流式响应
+
         stream_response = call_api_stream(prompt)
-        
+
         if stream_response:
-            for chunk in stream_response:
-                if chunk:
+            thinking_content = ""
+            response_content = ""
+            thinking_pos = 0
+            response_pos = 0
+            last_tick = 0
+            TICK = 0.1    # 每 0.1s 推进一次
+            STEP = 3      # 每次推进 3 个字
+
+            # === Phase 1: 后台线程读流 + 主循环无阻塞 poll ===
+            chunk_queue = queue.Queue()
+
+            def _stream_reader(stream, q):
+                try:
+                    for chunk in stream:
+                        if chunk:
+                            q.put(chunk)
+                except Exception as e:
+                    q.put(e)
+                finally:
+                    q.put(None)  # 哨兵
+
+            thread = threading.Thread(
+                target=_stream_reader,
+                args=(stream_response, chunk_queue),
+                daemon=True
+            )
+            thread.start()
+
+            stream_alive = True
+            while stream_alive:
+                # 非阻塞消费队列中所有可用 chunk
+                while True:
                     try:
-                        if chunk.startswith("data:"):
-                            data = json.loads(chunk[5:].strip())
-                            content = data.get("content", "")
-                            if content:
-                                full_content += content
-                                message_placeholder.markdown(full_content + "▌")
-                        else:
-                            full_content += chunk
-                            message_placeholder.markdown(full_content + "▌")
-                    except (json.JSONDecodeError, KeyError):
-                        full_content += chunk
-                        message_placeholder.markdown(full_content + "▌")
-            
-            # 提取最终结果（最后一个message的内容）
-            final_result = extract_final_from_stream(full_content)
-            
-            # 显示最终结果（去掉光标）
-            message_placeholder.markdown(final_result)
-            
-            # 思考过程用可折叠容器显示在前面
-            thought_content = full_content[:-len(final_result)] if full_content.endswith(final_result) else full_content
-            if thought_content:
-                with st.expander("💭 思考过程", expanded=False):
-                    st.markdown(thought_content)
-            
-            # 保存对话记录（只保存最终回复）
+                        item = chunk_queue.get(block=False)
+                    except queue.Empty:
+                        break
+
+                    if item is None:
+                        stream_alive = False
+                        break
+                    elif isinstance(item, Exception):
+                        stream_alive = False
+                        break
+                    else:
+                        try:
+                            if item.startswith("data:"):
+                                data = json.loads(item[5:].strip())
+                                if data.get("done") or data.get("error"):
+                                    stream_alive = False
+                                    break
+                                content = data.get("content", "")
+                                msg_type = data.get("type", "")
+                                if msg_type == "thinking":
+                                    thinking_content += content
+                                elif msg_type == "response":
+                                    response_content += content
+                        except (json.JSONDecodeError, KeyError):
+                            pass
+
+                # Tick 推进（无论是否有新 chunk）
+                now = time.time()
+                if now - last_tick >= TICK:
+                    if thinking_pos < len(thinking_content):
+                        thinking_pos = min(thinking_pos + STEP, len(thinking_content))
+                    if thinking_pos >= len(thinking_content) and response_pos < len(response_content):
+                        response_pos = min(response_pos + STEP, len(response_content))
+                    _render_chat(message_placeholder, thinking_content, response_content, thinking_pos, response_pos)
+                    last_tick = now
+
+                time.sleep(0.01)
+
+            # === Phase 2: 流已结束，继续打字机直到全部显示完成 ===
+            while thinking_pos < len(thinking_content) or response_pos < len(response_content):
+                now = time.time()
+                if now - last_tick >= TICK:
+                    if thinking_pos < len(thinking_content):
+                        thinking_pos = min(thinking_pos + STEP, len(thinking_content))
+                    if thinking_pos >= len(thinking_content) and response_pos < len(response_content):
+                        response_pos = min(response_pos + STEP, len(response_content))
+                    _render_chat(message_placeholder, thinking_content, response_content, thinking_pos, response_pos)
+                    last_tick = now
+                else:
+                    time.sleep(0.01)
+
+            # === Phase 3: 全部显示完成，去光标 ===
+            _render_chat(message_placeholder, thinking_content, response_content, thinking_pos, response_pos, cursor=False)
+
+            # 保存对话记录
+            final_result = response_content if response_content else (thinking_content or "(无回复)")
             save_conversation(prompt, final_result)
         else:
             final_result = "抱歉，连接服务器失败，请检查后端服务是否运行。"
             message_placeholder.markdown(final_result)
-    
+
     # 添加助手消息到历史（只保存最终回复）
     st.session_state.messages.append({
         "role": "assistant",

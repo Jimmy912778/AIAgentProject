@@ -66,23 +66,19 @@ async def root():
 async def chat_stream(request: ChatRequest):
     """
     流式对话接口
-    流式输出所有内容，前端负责提取最终结果
+    流式输出思考和回复内容，前端分开展示
     """
-    all_contents = []
-    
     def event_generator():
         try:
             # 流式收集并输出所有消息
-            for chunk in agent.execute_stream(request.message):
-                if chunk:
-                    content = str(chunk)
-                    all_contents.append(content)
-                    # 实时流式输出
-                    yield sse_format({"content": content})
-            
+            for chunk_data in agent.execute_stream(request.message):
+                if chunk_data:
+                    # 透传 agent 返回的结构化数据 (type + content)
+                    yield sse_format(chunk_data)
+
             # 发送结束标记
             yield sse_format({"content": "", "done": True})
-            
+
         except Exception as e:
             yield sse_format({"content": f"错误: {str(e)}", "error": True})
     
