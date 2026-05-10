@@ -1,12 +1,16 @@
 from langchain.agents import AgentState
-from langchain.agents.middleware import before_model, wrap_tool_call, dynamic_prompt, ModelRequest
-from langchain_core.tools import tool
+from langchain.agents.middleware import (
+    before_model,
+    wrap_tool_call,
+    dynamic_prompt,
+    after_model,
+    ModelRequest,
+)
 from langgraph.runtime import Runtime
 from langchain.tools.tool_node import ToolCallRequest
 from typing import Callable
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
-from ollama import Tool
 from utils.logger_handler import logger
 from utils.prompt_handler import load_report_prompts, load_system_prompts
 
@@ -44,7 +48,26 @@ def switch_prompt_for_report(request:ModelRequest) -> str:
     is_report=request.runtime.context.get("report",False)
     if is_report:
         return load_report_prompts()
-    
+
     return load_system_prompts()
+
+
+@after_model
+def trace_model_call(state: AgentState, _runtime: Runtime) -> None:
+    """每次模型调用后记录 token 消耗与工具调用链"""
+    last_msg = state["messages"][-1] if state["messages"] else None
+    if not isinstance(last_msg, AIMessage):
+        return None
+
+    usage = getattr(last_msg, "usage_metadata", {}) or {}
+    tool_calls = getattr(last_msg, "tool_calls", []) or []
+    tool_names = [tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", "?") for tc in tool_calls]
+
+    logger.info(
+        f"[trace] tokens_in={usage.get('input_tokens', 0)} "
+        f"tokens_out={usage.get('output_tokens', 0)} "
+        f"tools={tool_names}"
+    )
+    return None
 
 

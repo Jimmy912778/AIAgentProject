@@ -10,9 +10,12 @@ Cross-Encoder 同时编码查询和候选文档，计算更精确的相关性得
 
 from typing import Any, Dict, List, Optional
 
+from dotenv import load_dotenv
 import numpy as np
 from langchain_core.documents import Document
 from utils.logger_handler import logger
+
+load_dotenv()
 
 
 class CrossEncoderReranker:

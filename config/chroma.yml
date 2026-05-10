@@ -36,7 +36,7 @@ bm25_index_path: data/chunks_index.json
 # ===============================================================
 rerank_top_k: 3              # 重排序后最终保留数
 # reranker_model: BAAI/bge-reranker-v2-m3   # 预训练 reranker 模型（null 时使用轻量召回）
-reranker_model: ~            # null = 使用嵌入向量余弦相似度轻量重排序
+reranker_model: BAAI/bge-reranker-v2-m3          # null = 使用嵌入向量余弦相似度轻量重排序
 
 # 首次启动时是否自动加载文档
 auto_load_documents: true

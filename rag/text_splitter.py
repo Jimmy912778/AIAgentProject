@@ -62,6 +62,7 @@ class SemanticTextSplitter:
 
     @staticmethod
     def _cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
+        """计算两个向量的余弦相似度"""
         v1 = np.array(vec1, dtype=np.float64)
         v2 = np.array(vec2, dtype=np.float64)
         norm1 = np.linalg.norm(v1)

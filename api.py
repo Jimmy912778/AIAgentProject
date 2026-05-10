@@ -3,8 +3,9 @@
 使用MySQL存储会话和消息，支持会话管理（列表/删除）
 """
 from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional
 import json
@@ -34,6 +35,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ---------------------------------------------------------------------------
+# 静态文件 & 首页
+# ---------------------------------------------------------------------------
+
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/")
+async def index():
+    """返回前端首页"""
+    return FileResponse("static/index.html")
 
 
 # ---------------------------------------------------------------------------
@@ -106,12 +120,30 @@ async def chat_stream(request: ChatRequest):
     流式输出思考和回复内容，前端分开展示
     """
     def event_generator():
+        full_response = ""
         try:
-            for chunk_data in agent.execute_stream(request.message):
+            for chunk_data in agent.execute_stream(
+                request.message,
+                conversation_id=request.conversation_id,
+                user_id=request.user_id,
+            ):
                 if chunk_data:
+                    if chunk_data.get("type") == "response":
+                        full_response += chunk_data.get("content", "")
                     yield sse_format(chunk_data)
 
             yield sse_format({"content": "", "done": True})
+
+            # 后台提取长期记忆
+            if request.user_id and full_response.strip():
+                import threading
+                from utils.memory_manager import extract_memories_from_conversation
+                t = threading.Thread(
+                    target=extract_memories_from_conversation,
+                    args=(request.message, full_response, request.user_id),
+                    daemon=True,
+                )
+                t.start()
 
         except Exception as e:
             yield sse_format({"content": f"错误: {str(e)}", "error": True})

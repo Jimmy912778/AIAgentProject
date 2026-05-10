@@ -11,11 +11,14 @@ from datetime import datetime
 from contextlib import contextmanager
 from pathlib import Path
 
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Index
+
+load_dotenv()
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.exc import SQLAlchemyError
 
-DB_TYPE = os.getenv("DB_TYPE", "sqlite").lower()
+DB_TYPE = os.getenv("DB_TYPE", "mysql").lower()
 
 if DB_TYPE == "mysql":
     # MySQL 连接配置（可通过环境变量覆盖）
@@ -79,6 +82,21 @@ class Message(Base):
 
     __table_args__ = (
         Index("idx_messages_conv_ts", "conversation_id", "timestamp"),
+    )
+
+
+class UserMemory(Base):
+    """长期记忆表——跨会话存储用户信息"""
+    __tablename__ = "user_memory"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(100), nullable=False, index=True)
+    key = Column(String(200), nullable=False)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        Index("idx_user_memory_user_key", "user_id", "key", unique=True),
     )
 
 
@@ -224,3 +242,58 @@ def update_session_title(conversation_id: str, title: str):
         if conv:
             conv.title = title
             conv.updated_at = datetime.now()
+
+
+# ---------------------------------------------------------------------------
+# 长期记忆
+# ---------------------------------------------------------------------------
+
+def save_user_memory(user_id: str, key: str, value: str) -> dict:
+    """保存/更新一条用户记忆 (upsert)"""
+    now = datetime.now()
+    with get_db() as db:
+        existing = (
+            db.query(UserMemory)
+            .filter(UserMemory.user_id == user_id, UserMemory.key == key)
+            .first()
+        )
+        if existing:
+            existing.value = value
+            existing.updated_at = now
+        else:
+            mem = UserMemory(
+                user_id=user_id,
+                key=key,
+                value=value,
+                updated_at=now,
+            )
+            db.add(mem)
+        return {"user_id": user_id, "key": key, "value": value}
+
+
+def get_user_memories(user_id: str) -> list[dict]:
+    """获取用户所有记忆，按更新时间倒序"""
+    with get_db() as db:
+        rows = (
+            db.query(UserMemory)
+            .filter(UserMemory.user_id == user_id)
+            .order_by(UserMemory.updated_at.desc())
+            .all()
+        )
+        return [
+            {
+                "key": r.key,
+                "value": r.value,
+                "updated_at": r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+            }
+            for r in rows
+        ]
+
+
+def delete_user_memory(user_id: str, key: str):
+    """删除一条用户记忆"""
+    with get_db() as db:
+        db.query(UserMemory).filter(
+            UserMemory.user_id == user_id,
+            UserMemory.key == key,
+        ).delete()

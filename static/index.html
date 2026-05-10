@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能助手</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+    <!-- 侧边栏遮罩（移动端） -->
+    <div class="sidebar-overlay" id="sidebar-overlay"></div>
+
+    <!-- 侧边栏 -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <h1>智能助手</h1>
+            <button id="new-chat-btn" class="btn btn-primary">+ 新建对话</button>
+        </div>
+
+        <div class="session-list" id="session-list">
+            <div class="session-list-empty">加载中…</div>
+        </div>
+
+        <div class="sidebar-footer">
+            <details class="help-section">
+                <summary>使用帮助</summary>
+                <ul>
+                    <li>输入问题与AI对话</li>
+                    <li>支持流式输出，响应即时可见</li>
+                    <li>对话自动保存到数据库</li>
+                    <li>点击历史会话可切换对话</li>
+                    <li>点击删除按钮删除不需要的会话</li>
+                    <li>点击"新建对话"开始新会话</li>
+                </ul>
+            </details>
+        </div>
+    </aside>
+
+    <!-- 主聊天区域 -->
+    <main class="chat-main">
+        <div class="chat-header">
+            <button id="sidebar-toggle" class="btn btn-icon" title="切换侧边栏">☰</button>
+            <span class="current-session" id="current-session-title">新对话</span>
+        </div>
+
+        <div class="chat-messages" id="chat-messages">
+            <div class="welcome-message" id="welcome-message">
+                <div class="welcome-icon">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M12 2a4 4 0 014 4c0 1.1-.45 2.1-1.17 2.83A4 4 0 0112 10a4 4 0 01-4-4 4 4 0 014-4z"/>
+                        <path d="M12 14c-4.42 0-8 2.69-8 6v1h16v-1c0-3.31-3.58-6-8-6z"/>
+                        <circle cx="16" cy="6" r="4" fill="currentColor" opacity="0.2"/>
+                        <circle cx="16" cy="6" r="1.5" fill="currentColor"/>
+                    </svg>
+                </div>
+                <h2>智能对话助手</h2>
+                <p>请输入您的问题开始对话</p>
+            </div>
+        </div>
+
+        <div class="chat-input-area">
+            <div class="input-wrapper">
+                <textarea
+                    id="chat-input"
+                    placeholder="请输入您的问题… （Enter 发送，Shift+Enter 换行）"
+                    rows="1"
+                ></textarea>
+                <button id="send-btn" class="btn btn-send" title="发送">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </main>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

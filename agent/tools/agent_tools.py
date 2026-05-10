@@ -1,37 +1,124 @@
-from langchain_core.tools import tool
-from rag.rag_service import RAGSummarizeService
 import random
+
+from datetime import datetime
+
+import requests
+from langchain_core.tools import tool
+
+from rag.rag_service import RAGSummarizeService
 from utils.config_handler import agent_conf
 from utils.logger_handler import logger
 
 
+rag_service = RAGSummarizeService()
 
-rag_service=RAGSummarizeService()
+user_ids = ["1001", "1002", "1003", "1004", "1005", "1006", "1007", "1008", "1009", "1010"]
 
-user_ids=["1001","1002","1003","1004","1005","1006","1007","1008","1009","1010"]
+month_arr = ["2025-01", "2025-02", "2025-03", "2025-04", "2025-05", "2025-06",
+             "2025-07", "2025-08", "2025-09", "2025-10", "2025-11", "2025-12"]
 
-month_arr=["2025-01","2025-02","2025-03","2025-04","2025-05","2025-06","2025-07","2025-08","2025-09","2025-10","2025-11","2025-12"]
-
-external_data={}
+external_data = {}
 @tool(description="从向量存储中检索向量资料")
 def rag_summarize(query: str) -> str:
     return rag_service.get_summarize(query)
 
-@tool(description="获取指定地区的天气，以消息字符串的形式返回")
-def get_weather(location: str) -> str:
-    return f"地区{location}的天气是晴天"
+_WMO_CODES = {
+    0: "晴天", 1: "大部晴朗", 2: "多云", 3: "阴天",
+    45: "有雾", 48: "雾凇",
+    51: "小毛毛雨", 53: "毛毛雨", 55: "大毛毛雨",
+    61: "小雨", 63: "中雨", 65: "大雨",
+    71: "小雪", 73: "中雪", 75: "大雪",
+    80: "小阵雨", 81: "阵雨", 82: "大阵雨",
+    95: "雷暴", 96: "雷暴伴冰雹", 99: "强雷暴伴冰雹",
+}
 
-@tool(description="获取用户所在地区的名称，以纯字符串的形式返回")
+
+@tool(description="获取指定地区的天气信息，包含温度、湿度、天气状况等")
+def get_weather(location: str) -> str:
+    """通过 Open-Meteo 免费天气 API 获取实时天气（无需 API Key）"""
+    try:
+        # 1. 城市名 → 坐标
+        geo = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": location, "count": 1, "language": "zh"},
+            timeout=8,
+        )
+        if geo.status_code != 200 or not geo.json().get("results"):
+            return f"未找到「{location}」的天气信息"
+
+        r = geo.json()["results"][0]
+        lat, lon, name = r["latitude"], r["longitude"], r.get("name", location)
+
+        # 2. 坐标 → 天气
+        weather = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat, "longitude": lon,
+                "current_weather": "true",
+                "hourly": "relativehumidity_2m",
+                "forecast_hours": 1,
+            },
+            timeout=8,
+        )
+        if weather.status_code != 200:
+            return f"「{location}」天气数据暂不可用"
+
+        w = weather.json()["current_weather"]
+        desc = _WMO_CODES.get(w["weathercode"], "未知")
+        humidity = ""
+        if weather.json().get("hourly", {}).get("relativehumidity_2m"):
+            humidity = f"湿度{weather.json()['hourly']['relativehumidity_2m'][0]}%，"
+
+        return (
+            f"{name}天气：{desc}，"
+            f"温度{w['temperature']}°C，"
+            f"{humidity}"
+            f"风速{w['windspeed']}km/h"
+        )
+    except requests.RequestException as e:
+        logger.warning(f"天气查询失败 [{location}]: {e}")
+        return f"天气服务暂时不可用"
+
+
+def _parse_ipip(text: str) -> str | None:
+    """解析 ipip.net 返回: '当前 IP：x.x.x.x  来自于：中国 广东 深圳  联通'"""
+    if "来自于：" not in text:
+        return None
+    part = text.split("来自于：")[1].strip()
+    segments = part.split()
+    if len(segments) >= 3:
+        return segments[2]
+    if len(segments) >= 1:
+        return segments[0]
+    return None
+
+
+@tool(description="获取用户所在城市的名称，以纯字符串的形式返回")
 def get_user_location() -> str:
-    return random.choice(["北京", "上海", "广州", "深圳"])
+    """通过多重 IP 定位服务获取用户城市，逐级降级"""
+    services = [
+        ("http://myip.ipip.net", _parse_ipip),
+    ]
+    for url, parser in services:
+        try:
+            resp = requests.get(url, timeout=5)
+            if resp.status_code == 200 and "html" not in resp.text[:50].lower():
+                city = parser(resp.text)
+                if city:
+                    return city
+        except requests.RequestException:
+            continue
+    return "北京"
+
 
 @tool(description="获取用户ID，以纯字符串的形式返回")
 def get_user_id() -> str:
     return random.choice(user_ids)
 
-@tool(description="获取当前月份，以纯字符串的形式返回")
+
+@tool(description="获取当前月份，格式为YYYY-MM")
 def get_current_month() -> str:
-    return random.choice(month_arr)
+    return datetime.now().strftime("%Y-%m")
 
 def generate_external_data() -> str:
     """
