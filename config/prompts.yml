@@ -2,3 +2,5 @@ main_prompt_path: prompts/main_prompt.txt
 rag_summarize_prompt_path: prompts/rag_summarize.txt
 report_prompt_path: prompts/report_prompt.txt
 memory_extraction_prompt_path: prompts/memory_extraction.txt
+query_rewrite_prompt_path: prompts/query_rewrite.txt
+router_prompt_path: prompts/router.txt

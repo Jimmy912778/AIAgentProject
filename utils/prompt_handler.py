@@ -55,6 +55,30 @@ def load_memory_extraction_prompt():
     except Exception as e:
         logger.error(f"[load_memory_extraction_prompt]加载失败:{e}")
         raise e
+
+def load_query_rewrite_prompt():
+    try:
+        prompt_path = get_file_path(prompts_conf["query_rewrite_prompt_path"])
+    except KeyError as e:
+        logger.error(f"[load_query_rewrite_prompt]配置项缺少query_rewrite_prompt_path")
+        raise e
+    try:
+        return open(prompt_path, "r", encoding="utf-8").read()
+    except Exception as e:
+        logger.error(f"[load_query_rewrite_prompt]加载失败:{e}")
+        raise e
+
+def load_router_prompt():
+    try:
+        prompt_path = get_file_path(prompts_conf["router_prompt_path"])
+    except KeyError as e:
+        logger.error(f"[load_router_prompt]配置项缺少router_prompt_path")
+        raise e
+    try:
+        return open(prompt_path, "r", encoding="utf-8").read()
+    except Exception as e:
+        logger.error(f"[load_router_prompt]加载失败:{e}")
+        raise e
     
 
 

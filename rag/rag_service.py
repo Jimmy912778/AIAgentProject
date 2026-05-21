@@ -1,17 +1,19 @@
 """
 RAG 核心服务 - 企业级检索增强生成
 
-采用"BM25 稀疏检索 + 向量稠密检索"双通道召回，
-经 Reciprocal Rank Fusion 融合后由 Cross-Encoder 重排序，
-显著提升问答精准度。
+LLM 查询重写 → BM25 + 向量双通道多查询检索 →
+RRF 融合 → Cross-Encoder 重排序 → LLM 生成
 
 Pipeline:
-    Query → BM25Retriever ─┐
-           VectorStore    ─┤→ RRF Fusion → CrossEncoder Rerank → LLM 生成
-                            ┘
+    Query → QueryRewriter ─→ [变体1, 变体2, 变体3]
+                                │       │       │
+              BM25Retriever ─────┼───────┼───────┤
+              VectorStore   ─────┤       │       │
+                                ↓       ↓       ↓
+                           RRF Fusion → CrossEncoder Rerank → LLM 生成
 """
 
-from typing import List, Optional
+from typing import List
 
 from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
@@ -19,9 +21,10 @@ from langchain_core.prompts import PromptTemplate
 
 from model.factory import chat_model
 from rag.bm25_retriever import BM25Retriever
+from rag.query_rewriter import QueryRewriter
 from rag.reranker import CrossEncoderReranker
 from rag.vector_store import VectorStore
-from utils.config_handler import chroma_conf, prompts_conf
+from utils.config_handler import chroma_conf
 from utils.logger_handler import logger
 from utils.path_tool import get_file_path
 from utils.prompt_handler import load_rag_prompts
@@ -43,6 +46,13 @@ class RAGSummarizeService:
         self.rerank_top_k = chroma_conf.get("rerank_top_k", 3)
         self.bm25_index_path = chroma_conf.get("bm25_index_path", "data/chunks_index.json")
         self.auto_load_documents = chroma_conf.get("auto_load_documents", True)
+
+        # ---- 查询重写 ----
+        self.enable_query_rewriting = chroma_conf.get("enable_query_rewriting", True)
+        self.query_rewrite_variants = chroma_conf.get("query_rewrite_variants", 3)
+        self.query_rewrite_fuse_top_k = chroma_conf.get("query_rewrite_fuse_top_k", 10)
+        self.query_rewriter = QueryRewriter(variant_count=self.query_rewrite_variants) \
+            if self.enable_query_rewriting else None
 
         # ---- 初始化组件 ----
         self.vector_store = VectorStore()
@@ -189,7 +199,7 @@ class RAGSummarizeService:
 
     def get_summarize(self, query: str) -> str:
         """
-        完整 RAG Pipeline：检索 → 融合 → 重排序 → 生成
+        完整 RAG Pipeline：查询重写 → 检索 → 融合 → 重排序 → 生成
 
         Args:
             query: 用户问题
@@ -200,8 +210,12 @@ class RAGSummarizeService:
         if not query or not query.strip():
             return "请输入有效的问题。"
 
-        # ---- Step 1: 混合检索 ----
-        candidates = self._hybrid_retrieve(query)
+        # ---- Step 0: 查询重写（多查询检索） ----
+        if self.enable_query_rewriting and self.query_rewriter:
+            query_variants = self.query_rewriter.rewrite(query)
+            candidates = self._multi_query_retrieve(query_variants)
+        else:
+            candidates = self._hybrid_retrieve(query)
 
         if not candidates:
             logger.info("未检索到相关文档，直接使用 LLM 生成")
@@ -218,6 +232,63 @@ class RAGSummarizeService:
 
         # ---- Step 4: LLM 生成 ----
         return self.chain.invoke({"input": query, "context": context})
+
+    def _multi_query_retrieve(self, queries: list[str]) -> List[Document]:
+        """
+        多查询检索：对每个变体独立执行混合检索，RRF 融合去重。
+
+        相比单查询检索，多查询能从不同角度召回文档，
+        显著提升口语化/模糊查询的召回率。
+        """
+        all_docs: list[list[Document]] = []
+        for q in queries:
+            docs = self._hybrid_retrieve(q)
+            all_docs.append(docs)
+            logger.debug(f"[MultiQuery] '{q[:40]}...' → {len(docs)} 条")
+
+        # 多列表 RRF 融合
+        fused = self._multi_list_rrf(all_docs, top_k=self.query_rewrite_fuse_top_k)
+        logger.info(f"[MultiQuery] {len(queries)} 个变体 → RRF 融合后 {len(fused)} 条候选")
+        return fused
+
+    @staticmethod
+    def _multi_list_rrf(
+        doc_lists: list[list[Document]],
+        top_k: int,
+        k: int = 60,
+    ) -> List[Document]:
+        """
+        对多个排序列表执行 RRF 融合。
+
+        RRF 得分 = Σ 1/(k + rank_i)，rank_i 是文档在第 i 个列表中的排名。
+        """
+        seen: dict[str, dict] = {}
+
+        for doc_list in doc_lists:
+            for rank, doc in enumerate(doc_list, start=1):
+                key = doc.page_content[:100]
+                if key in seen:
+                    seen[key]["rrf_score"] += 1.0 / (k + rank)
+                else:
+                    seen[key] = {
+                        "doc": doc,
+                        "rrf_score": 1.0 / (k + rank),
+                        "content": doc.page_content,
+                        "metadata": doc.metadata,
+                    }
+
+        sorted_items = sorted(seen.values(), key=lambda x: x["rrf_score"], reverse=True)
+
+        results = []
+        for item in sorted_items[:top_k]:
+            doc = Document(
+                page_content=item["content"],
+                metadata=item["metadata"],
+            )
+            doc.metadata["rrf_score"] = round(item["rrf_score"], 4)
+            results.append(doc)
+
+        return results
 
     @staticmethod
     def _build_context(documents: List[Document]) -> str:

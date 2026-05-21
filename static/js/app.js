@@ -341,7 +341,7 @@ async function sendMessage(query) {
             const visible = thinkingContent.slice(0, thinkingPos);
             const cursor = thinkingPos < thinkingContent.length ? " typing-cursor" : "";
             html += `<details class="thinking-block" open>
-                <summary>思考过程</summary>
+                <summary>ReAct过程</summary>
                 <div class="thinking-content${cursor}">${escapeHtml(visible)}</div>
             </details>`;
         }
@@ -359,7 +359,7 @@ async function sendMessage(query) {
         if (thinkingContent) {
             const openAttr = responseContent ? "" : " open";
             html += `<details class="thinking-block"${openAttr}>
-                <summary>思考过程</summary>
+                <summary>ReAct过程</summary>
                 <div class="thinking-content">${escapeHtml(thinkingContent)}</div>
             </details>`;
         }
@@ -455,18 +455,40 @@ async function sendMessage(query) {
                 try {
                     const data = JSON.parse(trimmed.slice(5).trim());
                     if (data.done) { streamEnded = true; break; }
+
+                    // 护栏阻断
+                    if (data.type === "guard_blocked") {
+                        clearInterval(tickTimer);
+                        streamEnded = true;
+                        if (data.fallback) {
+                            responseContent = data.fallback;
+                            thinkingPos = thinkingContent.length;
+                            responsePos = responseContent.length;
+                        } else {
+                            contentEl.innerHTML = `<div class="error-banner">消息被拦截: ${escapeHtml(data.content || "内容不符合安全策略")}</div>`;
+                            state.messages[msgIdx] = {
+                                role: "assistant",
+                                content: "[已被安全护栏拦截]",
+                                _html: contentEl.innerHTML,
+                            };
+                        }
+                        break;
+                    }
+
                     if (data.error) throw new Error(data.content || "未知错误");
 
                     const chunk = data.content || "";
                     const type = data.type || "";
 
-                    if (type === "thinking") {
+                    if (type === "guard_warning") {
+                        // 告警标记：在思考块末尾追加提示
+                        const flagList = (data.flags || []).join(", ");
+                        thinkingContent += `\n[安全提醒: ${flagList}]`;
+                    } else if (type === "thinking") {
                         thinkingContent += chunk;
                     } else if (type === "tool_call") {
-                        // 显示工具调用名称在思考块中
                         thinkingContent += `\n[调用工具: ${chunk}]`;
                     } else if (type === "tool_result") {
-                        // 工具执行完毕，准备进入回复阶段
                         thinkingPos = thinkingContent.length;
                     } else if (type === "response") {
                         thinkingPos = thinkingContent.length;

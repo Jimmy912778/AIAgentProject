@@ -118,7 +118,7 @@ def get_user_id() -> str:
 
 @tool(description="获取当前月份，格式为YYYY-MM")
 def get_current_month() -> str:
-    return datetime.now().strftime("%Y-%m")
+    return random.choice(month_arr)
 
 def generate_external_data() -> str:
     """

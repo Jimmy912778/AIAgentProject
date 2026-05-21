@@ -11,10 +11,7 @@ from typing import Optional
 import json
 from datetime import datetime
 
-# 导入Agent
-from agent.react_act import ReactAgent
-
-# 导入数据库模块
+from agent.multi_agent import MultiAgentOrchestrator
 from utils.database import (
     init_db,
     get_sessions,
@@ -24,6 +21,8 @@ from utils.database import (
     get_messages,
     update_session_title,
 )
+from utils.input_guard import check_input
+from utils.output_guard import check_output
 
 app = FastAPI(title="智能助手API", version="1.0.0")
 
@@ -71,8 +70,8 @@ class DeleteSessionRequest(BaseModel):
     conversation_id: str
 
 
-# 初始化Agent（全局单例）
-agent = ReactAgent()
+# 初始化Multi-Agent编排器（全局单例）
+agent = MultiAgentOrchestrator()
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +119,16 @@ async def chat_stream(request: ChatRequest):
     流式输出思考和回复内容，前端分开展示
     """
     def event_generator():
+        # ---- 输入护栏 ----
+        input_guard_result = check_input(request.message)
+        if input_guard_result.blocked:
+            yield sse_format({
+                "type": "guard_blocked",
+                "content": input_guard_result.reason,
+                "error": True,
+            })
+            return
+
         full_response = ""
         try:
             for chunk_data in agent.execute_stream(
@@ -131,6 +140,21 @@ async def chat_stream(request: ChatRequest):
                     if chunk_data.get("type") == "response":
                         full_response += chunk_data.get("content", "")
                     yield sse_format(chunk_data)
+
+            # ---- 输出护栏 ----
+            output_guard_result = check_output(full_response) if full_response.strip() else None
+            if output_guard_result and output_guard_result.blocked:
+                yield sse_format({
+                    "type": "guard_blocked",
+                    "content": output_guard_result.reason,
+                    "fallback": output_guard_result.sanitized,
+                })
+                full_response = output_guard_result.sanitized
+            elif output_guard_result and output_guard_result.flags:
+                yield sse_format({
+                    "type": "guard_warning",
+                    "flags": output_guard_result.flags,
+                })
 
             yield sse_format({"content": "", "done": True})
 
