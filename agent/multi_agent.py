@@ -36,6 +36,7 @@ from agent.tools.middleware import (
 )
 from agent.tools.agent_tools import (
     rag_summarize,
+    search_web,
     get_weather,
     get_user_location,
     get_user_id,
@@ -198,7 +199,7 @@ class QAAgent:
     """
     客服问答 Agent。
 
-    工具集：RAG 检索 + 天气 + 定位 + 用户ID + 月份
+    工具集：RAG 检索 + 联网搜索 + 天气 + 定位 + 用户ID + 月份
     不包含报告专用工具（fill_context_for_report / fetch_external_data）。
     使用 main_prompt.txt 作为系统提示词。
     """
@@ -208,6 +209,7 @@ class QAAgent:
             model=chat_model,
             tools=[
                 rag_summarize,
+                search_web,
                 get_weather,
                 get_user_location,
                 get_user_id,
@@ -216,7 +218,7 @@ class QAAgent:
             middleware=_COMMON_MIDDLEWARE,
             system_prompt=load_system_prompts(),
         )
-        logger.info("[QAAgent] 初始化完成，工具数=5")
+        logger.info("[QAAgent] 初始化完成，工具数=6")
 
     def execute_stream(self, query: str, conversation_id=None, user_id=None):
         yield from _stream_agent(self.agent, query, conversation_id, user_id)

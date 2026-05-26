@@ -168,6 +168,42 @@ def fetch_external_data(user_id:str, month:str) -> str:
         logger.warning(f"[fetch_external_data]未找到用户{user_id}在{month}的使用记录")
         return ""
     
+@tool(description="联网搜索扫地机器人/扫拖一体机器人的最新信息、用户真实反馈、故障处理经验。当本地RAG知识库检索结果不足或需要最新资讯时调用")
+def search_web(query: str) -> str:
+    """使用 Tavily Search API 搜索全网扫地机器人相关内容。"""
+    try:
+        from tavily import TavilyClient
+        import os
+        from dotenv import load_dotenv
+        load_dotenv()
+        api_key = os.getenv("TAVILY_API_KEY", "")
+        if not api_key:
+            return "搜索服务未配置"
+        client = TavilyClient(api_key=api_key)
+        resp = client.search(
+            query=f"扫地机器人 {query}",
+            search_depth="advanced",
+            max_results=5,
+            include_raw_content=False,
+            include_images=False,
+            include_answer="advanced",
+        )
+        lines = []
+        answer = resp.get("answer", "")
+        if answer:
+            lines.append(f"【AI摘要】{answer}")
+        for item in resp.get("results", []):
+            title = item.get("title", "")
+            content = item.get("content", "")
+            url = item.get("url", "")
+            if content:
+                lines.append(f"· {title}\n  {content}\n  来源: {url}")
+        return "\n".join(lines) if lines else "未搜索到相关信息"
+    except Exception as e:
+        logger.warning(f"联网搜索失败 [{query}]: {e}")
+        return f"搜索服务暂时不可用"
+
+
 @tool(description="无入参，无出参，用于填充上下文，无返回值")
 def fill_context_for_report() -> None:
     print("[fill_context_for_report]已被调用")
