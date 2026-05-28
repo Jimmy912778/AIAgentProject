@@ -167,10 +167,9 @@ HTML 静态页面：
 
 | 层级 | 技术 |
 |------|------|
-| LLM 框架 | LangChain（Agent/Middleware/Tool）、LangGraph |
-| 模型 | Qwen3-max（DashScope）、text-embedding-v4 |
-| 检索 | BM25（jieba 分词）+ ChromaDB + Cross-Encoder 重排序 + 查询改写 |
-| 后端 | FastAPI + Uvicorn |
-| 数据库 | SQLAlchemy ORM（SQLite/MySQL 双模式） |
-| 前端 | HTML + JS（SSE 流式渲染） / Streamlit（旧版） |
-| 数据采集 | Tavily Search API + LLM FAQ 提取 |
+| 大模型层 | Qwen3-max（DASHSCOPE）、text-embedding-v4 |
+| Agent 框架层 | LangChain（Agent / Middleware / Tool）、LangGraph、Multi-Agent 路由、ReAct |
+| 知识增强层 | BM25（jieba 分词）、ChromaDB 向量检索、RRF 融合、Cross-Encoder 重排序、查询改写、语义切分 |
+| 工程化能力 | FastAPI、Uvicorn、SSE 流式输出、SQLAlchemy（SQLite / MySQL）、输入输出安全校验 |
+| 数据采集 | Tavily Search API、LLM FAQ 提取与精炼 |
+| 前端 | HTML / JS（SSE 流式渲染）、Streamlit |
